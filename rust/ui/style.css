@@ -245,6 +245,10 @@ body.resizing * { transition: none !important; }
 .pick-row:last-child { border-bottom: none; }
 .pick-row:hover, .pick-row.sel { background: var(--bg3); }
 .pick-row.sel .pl { color: var(--accent); }
+.pick-row.on { background: rgba(76,195,138,.18); box-shadow: inset 2px 0 0 var(--accent); }
+.pick-row.on:hover { background: rgba(76,195,138,.26); }
+.pick-hint { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.modal.choice.picker .modal-actions .hidden { display: none; }
 .pick-row .pl { flex: none; }
 .pick-row .pu { color: var(--muted); font-size: 11px; font-family: var(--mono);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

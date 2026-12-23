@@ -1195,8 +1195,11 @@ function pickFolder(host) {
 
 /* the split-source picker: local terminal or any saved host */
 const pickSplitSource = dir => pickHost(`Split ${dir === "row" ? "right" : "down"}`, "Local terminal (PowerShell)");
-/* searchable list of saved hosts; resolves to a source, or null if cancelled */
-function pickHost(title, localLabel) {
+/* Searchable list of saved hosts; resolves to a source, or null if cancelled.
+ * With `multiVerb` ("Ping") several can be picked like in the sidebar (Ctrl/Shift+click,
+ * Ctrl+A on a search) and it resolves to an array of hosts instead. The selection
+ * survives a new search, so hosts can be collected over several searches. */
+function pickHost(title, localLabel, multiVerb) {
   return new Promise(resolve => {
     const bg = document.createElement("div");
     bg.id = "choice-bg";
@@ -1204,11 +1207,40 @@ function pickHost(title, localLabel) {
       ${localLabel ? `<button class="btn-primary pick-local">${esc(localLabel)}</button>` : ""}
       <input class="pick-filter" placeholder="🔍 search host…" spellcheck="false" autocomplete="off">
       <div class="pick-list"></div>
-      <div class="modal-actions"><button class="btn-ghost cancel">Cancel</button></div></div>`;
+      ${multiVerb ? `<div class="pick-hint">Click to ${esc(multiVerb.toLowerCase())} one. Ctrl+click or Shift+click to select several; search, then Ctrl+A selects every match.</div>` : ""}
+      <div class="modal-actions">${multiVerb ? '<button class="btn-ghost pick-clear hidden">Clear selection</button>' : ""}
+        <button class="btn-ghost cancel">Cancel</button>
+        ${multiVerb ? '<button class="btn-primary pick-go hidden"></button>' : ""}</div></div>`;
     const done = v => { bg.remove(); resolve(v); };
     const listEl = bg.querySelector(".pick-list");
     const filterEl = bg.querySelector(".pick-filter");
     let shown = [];
+    const picked = new Set();
+    let anchor = null;
+    const one = h => done(multiVerb ? [h] : { kind: "ssh", host: h });
+    const go = () => done(STATE.hosts.filter(h => picked.has(h.id)));
+    const paint = () => {
+      if (!multiVerb) return;
+      listEl.querySelectorAll(".pick-row").forEach(b => b.classList.toggle("on", picked.has(shown[+b.dataset.i].id)));
+      const goEl = bg.querySelector(".pick-go");
+      goEl.textContent = `${multiVerb} ${picked.size}`;
+      goEl.classList.toggle("hidden", !picked.size);
+      bg.querySelector(".pick-clear").classList.toggle("hidden", !picked.size);
+    };
+    const clickRow = (i, ev) => {
+      const h = shown[i];
+      if (!multiVerb) return one(h);
+      const a = shown.findIndex(x => x.id === anchor);
+      if (ev.shiftKey && a >= 0) {
+        for (let k = Math.min(a, i); k <= Math.max(a, i); k++) picked.add(shown[k].id);
+      } else if (ev.ctrlKey || ev.metaKey || ev.shiftKey || picked.size) {
+        // once something is selected a plain click adds/removes too, so a missed
+        // Ctrl never throws the selection away
+        picked.has(h.id) ? picked.delete(h.id) : picked.add(h.id);
+        anchor = h.id;
+      } else return one(h);
+      paint();
+    };
 
     const render = () => {
       const q = filterEl.value.trim().toLowerCase();
@@ -1226,8 +1258,11 @@ function pickHost(title, localLabel) {
           }).join("")
         : '<div class="fp-empty">no host matches</div>';
       listEl.querySelectorAll(".pick-row").forEach(b => {
-        b.onclick = () => done({ kind: "ssh", host: shown[+b.dataset.i] });
+        // keep typing focus in the search field, and no text selection on Shift+click
+        b.onmousedown = ev => ev.preventDefault();
+        b.onclick = ev => clickRow(+b.dataset.i, ev);
       });
+      paint();
     };
     const move = d => {
       const rows = [...listEl.querySelectorAll(".pick-row")];
@@ -1244,10 +1279,18 @@ function pickHost(title, localLabel) {
       else if (ev.key === "ArrowUp") { ev.preventDefault(); move(-1); }
       else if (ev.key === "Enter") {
         ev.preventDefault();
+        if (picked.size) return go();
         const sel = listEl.querySelector(".pick-row.sel");
-        if (sel) done({ kind: "ssh", host: shown[+sel.dataset.i] });
+        if (sel) one(shown[+sel.dataset.i]);
+      } else if (multiVerb && (ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "a" && filterEl.value.trim()) {
+        shown.forEach(h => picked.add(h.id));
+        paint();
       } else if (ev.key === "Escape") done(null);
     });
+    if (multiVerb) {
+      bg.querySelector(".pick-go").onclick = go;
+      bg.querySelector(".pick-clear").onclick = () => { picked.clear(); anchor = null; paint(); filterEl.focus(); };
+    }
     if (localLabel) bg.querySelector(".pick-local").onclick = () => done({ kind: "local" });
     bg.querySelector(".cancel").onclick = () => done(null);
     bg.addEventListener("mousedown", e => { if (e.target === bg) done(null); });
@@ -3112,7 +3155,7 @@ $("#pg-start").onclick = () => {
   $("#pg-target").focus();
 };
 $("#pg-target").addEventListener("keydown", e => { if (e.key === "Enter") $("#pg-start").click(); });
-$("#pg-pick").onclick = async () => { const s = await pickHost("Ping a saved host", null); if (s) pingHosts([s.host]); };
+$("#pg-pick").onclick = async () => { const hosts = await pickHost("Ping saved hosts", null, "Ping"); if (hosts) pingHosts(hosts); };
 $("#pg-stop-all").onclick = () => { PINGS.forEach(pingStop); pingStatus(""); };
 $("#pg-clear").onclick = () => { [...PINGS].forEach(pingRemove); pingStatus(""); };
 

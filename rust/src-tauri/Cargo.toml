@@ -1,6 +1,6 @@
 [package]
 name = "sshdeck-desktop"
-version = "1.8.0"
+version = "1.8.1"
 description = "SSHDeck native desktop client"
 edition = "2021"
 

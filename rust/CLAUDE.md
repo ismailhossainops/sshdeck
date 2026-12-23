@@ -436,7 +436,10 @@ Headless test recipe: build a shim page (`_shim_test.html`, stubbed
 verified splits/MultiExec/prefs with zero JS errors. Delete the shim afterwards.
 · **v1.0.0 shipped**: NSIS installer `SSHDeck_1.0.0_x64-setup.exe` (2.2 MB
 installer, 5.7 MB exe, no admin needed, per-user install).
-· **v1.8.0** (2026-12-23): **Ping** tab: IP / DNS name / saved host (by name or picker),
+· **v1.8.1** (2026-12-23): Ping's "Saved hosts…" picker is multi-select (`pickHost`'s third
+argument `multiVerb`; resolves to an array of hosts). Same keys as the sidebar, except a plain
+click while something is selected toggles instead of clearing. The split picker stays single.
+· v1.8.0 (2026-12-23): **Ping** tab: IP / DNS name / saved host (by name or picker),
 up to 50 at once, host menu "Ping", multi-select "Ping N". `pickHost` is now the
 shared host picker (splits + ping), `fillFrom` the shared "from" dropdown.
 · v1.7.0 (2026-11-19): **Scanner** tab (`scan.rs`): TCP connect scan from this PC
