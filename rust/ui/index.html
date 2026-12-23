@@ -15,6 +15,7 @@
       <button data-view="files" class="nav-btn">Files</button>
       <button data-view="tunnels" class="nav-btn">Tunnels</button>
       <button data-view="scanner" class="nav-btn">Scanner</button>
+      <button data-view="ping" class="nav-btn">Ping</button>
       <button data-view="logs" class="nav-btn">Logs<span id="log-badge" class="hidden"></span></button>
       <button data-view="settings" class="nav-btn">Settings</button>
     </nav>
@@ -136,8 +137,37 @@
           </div>
           <div id="sc-bar"><div></div></div>
           <div id="sc-hint" class="hidden"></div>
-          <table id="sc-results"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>What answered</th><th></th></tr></thead><tbody></tbody></table>
+          <table id="sc-results" class="deck-table"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>What answered</th><th></th></tr></thead><tbody></tbody></table>
           <p id="sc-empty" class="muted">Open ports appear here as they are found.</p>
+        </div>
+      </section>
+
+      <section id="view-ping" class="view">
+        <div class="page">
+          <h2>Ping</h2>
+          <p class="muted">Type an IP or DNS name, or pick a saved host to ping its saved address. Several can run side by side, and they keep running while you use other tabs.</p>
+          <div class="row-gap pg-form">
+            <label class="pg-target">IP or DNS name<input id="pg-target" spellcheck="false" autocomplete="off" placeholder="10.0.0.5 · google.com · cache-0 (comma-separated for several)"></label>
+            <button id="pg-start" class="btn-primary">Ping</button>
+            <button id="pg-pick" class="btn-ghost">Saved host…</button>
+          </div>
+          <div class="row-gap pg-form">
+            <label style="flex:2">Ping from<select id="pg-from"></select></label>
+            <label style="flex:1">Every<select id="pg-every">
+              <option value="500">0.5 s</option><option value="1000" selected>1 s</option>
+              <option value="2000">2 s</option><option value="5000">5 s</option></select></label>
+            <label style="flex:1">How many<select id="pg-count">
+              <option value="0" selected>Until I stop it</option><option value="4">4</option>
+              <option value="10">10</option><option value="100">100</option></select></label>
+          </div>
+          <div class="row-gap sc-actions">
+            <span id="pg-status" class="muted"></span>
+            <span class="spacer"></span>
+            <button id="pg-stop-all" class="btn-ghost small">Stop all</button>
+            <button id="pg-clear" class="btn-ghost small">Clear all</button>
+          </div>
+          <table id="pg-results" class="deck-table"><thead><tr><th></th><th>Target</th><th>Now</th><th>Average</th><th>Min / Max</th><th>Lost</th><th>Last 60</th><th></th></tr></thead><tbody></tbody></table>
+          <p id="pg-empty" class="muted">Nothing is being pinged yet.</p>
         </div>
       </section>
 

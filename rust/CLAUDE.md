@@ -71,6 +71,7 @@ everything that differs. Owner's reaction to M1: "feels super smooth".
       match highlighting needs `allowProposedApi: true` on the Terminal.
 - [x] **All disks in the monitoring bar**, bar wraps instead of scrolling — v1.6.5
 - [x] **Port scanner** (Scanner tab, `scan.rs`) — v1.7.0, local or through a saved host
+- [x] **Ping** (Ping tab, `ping.rs`) — v1.8.0, from this PC or from a saved host
 - [ ] `tar` streaming for directories of many small files — the other half of the
       transfer problem (per-file SFTP round trips), NOT built yet
 - [ ] X11 forwarding via user-installed VcXsrv — post-M5, optional
@@ -328,6 +329,15 @@ dialog as the backup export.
   or ST, charset designators) with per-instance state, because a sequence can
   straddle two `pty-out` chunks, and only colors the text between them. The
   scanner runs even with highlighting off so it never loses its place.
+- **Ping (`ping.rs`).** From this PC: raw FFI to `IcmpSendEcho` / `Icmp6SendEcho2`
+  (no admin, no new crate, no localized ping.exe output to parse). From a host: the
+  server's own `ping -c 1` per tick, over ONE connection per origin host with a
+  `Semaphore(6)` because sshd's `MaxSessions` is 10. A failed login is remembered
+  (`Conn.failed`) so N pings never become N bad logins (fail2ban). Only `Lost` counts
+  as packet loss; `Error` (name does not resolve, origin server gone) does not, and
+  retries every 5 s; `Fatal` ends the row. Rows are painted in place, never
+  re-rendered. Real-sshd test is `#[ignore]`d:
+  `cargo test --release ping::tests::through -- --ignored` with the container on 52299.
 - **Port scanner semantics (`scan.rs`).** Outcomes: open / closed (refused) / silent
   (timeout) / Forbidden (`AdministrativelyProhibited` = `AllowTcpForwarding no`) / Lost
   (any non-ChannelOpenFailure error = the SSH connection died). Forbidden and Lost STOP
@@ -426,7 +436,10 @@ Headless test recipe: build a shim page (`_shim_test.html`, stubbed
 verified splits/MultiExec/prefs with zero JS errors. Delete the shim afterwards.
 · **v1.0.0 shipped**: NSIS installer `SSHDeck_1.0.0_x64-setup.exe` (2.2 MB
 installer, 5.7 MB exe, no admin needed, per-user install).
-· **v1.7.0** (2026-11-19): **Scanner** tab (`scan.rs`): TCP connect scan from this PC
+· **v1.8.0** (2026-12-23): **Ping** tab: IP / DNS name / saved host (by name or picker),
+up to 50 at once, host menu "Ping", multi-select "Ping N". `pickHost` is now the
+shared host picker (splits + ping), `fillFrom` the shared "from" dropdown.
+· v1.7.0 (2026-11-19): **Scanner** tab (`scan.rs`): TCP connect scan from this PC
 or through a saved host (`direct-tcpip` per probe on a dedicated connection), CIDR/range/
 hostname targets, port presets, discovery, banners, Open/+ Host/Tunnel actions, host
 menu "Scan ports". Verified 19/19 against a real sshd + 43/43 UI checks.

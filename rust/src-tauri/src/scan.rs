@@ -44,7 +44,7 @@ pub struct Target {
     pub addr: String,
 }
 
-fn is_hostname(s: &str) -> bool {
+pub(crate) fn is_hostname(s: &str) -> bool {
     !s.is_empty() && s.len() <= 253
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
         && !s.starts_with('-')

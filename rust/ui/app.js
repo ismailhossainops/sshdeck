@@ -300,6 +300,7 @@ function multiHostMenu() {
     { label: `Open ${n} in splits`, fn: done(() => openHostsGrid(hosts, false)) },
     { label: `Open ${n} in splits + ALL typing`, fn: done(() => openHostsGrid(hosts, true)) },
     { label: `Open ${n} as separate tabs`, fn: done(() => hosts.forEach(h => openSshTerminal(h))) },
+    { label: `Ping ${n}`, fn: done(() => pingHosts(hosts)) },
     ...(tab ? [{ label: `Add ${n} to current tab`, fn: done(() => addHostsToTab(tab, hosts)) }] : []),
     { label: "Clear selection", fn: clearHostSel },
   ];
@@ -341,6 +342,7 @@ function renderTree() {
       ctxMenu(e, [
       { label: "Connect", fn: () => openSshTerminal(h) },
       { label: "Edit", fn: () => openHostModal(h) },
+      { label: "Ping", fn: () => pingHosts([h]) },
       { label: "Scan ports", fn: () => scanPrefill(h.hostname) },
       { label: "Duplicate", fn: async () => {
           const newId = await invoke("host_duplicate", { id: h.id });
@@ -1192,12 +1194,14 @@ function pickFolder(host) {
 }
 
 /* the split-source picker: local terminal or any saved host */
-function pickSplitSource(dir) {
+const pickSplitSource = dir => pickHost(`Split ${dir === "row" ? "right" : "down"}`, "Local terminal (PowerShell)");
+/* searchable list of saved hosts; resolves to a source, or null if cancelled */
+function pickHost(title, localLabel) {
   return new Promise(resolve => {
     const bg = document.createElement("div");
     bg.id = "choice-bg";
-    bg.innerHTML = `<div class="modal choice picker"><h3>Split ${dir === "row" ? "right" : "down"}</h3>
-      <button class="btn-primary pick-local">Local terminal (PowerShell)</button>
+    bg.innerHTML = `<div class="modal choice picker"><h3>${esc(title)}</h3>
+      ${localLabel ? `<button class="btn-primary pick-local">${esc(localLabel)}</button>` : ""}
       <input class="pick-filter" placeholder="🔍 search host…" spellcheck="false" autocomplete="off">
       <div class="pick-list"></div>
       <div class="modal-actions"><button class="btn-ghost cancel">Cancel</button></div></div>`;
@@ -1244,7 +1248,7 @@ function pickSplitSource(dir) {
         if (sel) done({ kind: "ssh", host: shown[+sel.dataset.i] });
       } else if (ev.key === "Escape") done(null);
     });
-    bg.querySelector(".pick-local").onclick = () => done({ kind: "local" });
+    if (localLabel) bg.querySelector(".pick-local").onclick = () => done({ kind: "local" });
     bg.querySelector(".cancel").onclick = () => done(null);
     bg.addEventListener("mousedown", e => { if (e.target === bg) done(null); });
     document.body.appendChild(bg);
@@ -1715,7 +1719,8 @@ function showView(name) {
   $$(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + name));
   if (name === "terms" && activeTab) setTimeout(fitActive, 10);
   if (name === "tunnels") loadTunnels();
-  if (name === "scanner") scanFillFrom();
+  if (name === "scanner") fillFrom($("#sc-from"));
+  if (name === "ping") fillFrom($("#pg-from"));
   if (name === "files") renderPaneHostOptions();
   if (name === "logs") {
     logUnseen = 0;
@@ -2778,8 +2783,9 @@ const TLS_PORTS = new Set([443, 2376, 5986, 6443, 8443, 9443, 10250]);
 const WEB_PORTS = new Set([80, 443, 3000, 5000, 5601, 8000, 8006, 8008, 8080, 8081, 8086, 8123, 8200, 8443, 8500, 8888, 9000, 9090, 9200, 9443, 15672]);
 const SCAN = { id: null, from: null, results: [], unlisten: null, started: 0 };
 
-function scanFillFrom() {
-  const sel = $("#sc-from"), keep = sel.value;
+/* "this PC or via a saved host" dropdown, shared with the Ping page */
+function fillFrom(sel) {
+  const keep = sel.value;
   sel.innerHTML = '<option value="">This PC (Windows)</option>' +
     STATE.hosts.map(h => `<option value="${h.id}">via ${esc(h.label)} (${esc(h.hostname)})</option>`).join("");
   if ([...sel.options].some(o => o.value === keep)) sel.value = keep;
@@ -2804,7 +2810,7 @@ $("#sc-ports").addEventListener("input", () => {
   $("#sc-preset").value = match ? match[0] : "custom";
 });
 $("#sc-ports").value = SCAN_PRESETS.common;
-scanFillFrom();
+fillFrom($("#sc-from"));
 scanDefaults(true);
 
 function scanHint(html) {
@@ -2957,6 +2963,158 @@ $("#sc-copy").onclick = async e => {
   catch { flashOk(e.currentTarget, "✗ copy failed"); }
 };
 $("#sc-targets").addEventListener("keydown", e => { if (e.key === "Enter") $("#sc-start").click(); });
+
+/* ---------- ping ----------
+ * One row = one loop in ping.rs, reporting through `ping-{id}` events. Rows are
+ * updated in place (never re-rendered), so their buttons stay clickable.
+ */
+const PINGS = [];
+const PING_MAX = 50, PING_KEEP = 60;
+fillFrom($("#pg-from"));
+
+const fmtMs = v => v < 1 ? v.toFixed(2) + " ms" : v < 100 ? v.toFixed(1) + " ms" : Math.round(v) + " ms";
+
+/* A saved host's name works as a target too: it stands for its saved address. */
+function pingParse(text) {
+  const saved = t => STATE.hosts.find(h => h.label.toLowerCase() === t.toLowerCase());
+  const out = [];
+  for (const part of text.split(",").map(t => t.trim()).filter(Boolean)) {
+    for (const t of saved(part) ? [part] : part.split(/\s+/)) {
+      const h = saved(t);
+      const bare = /^\w+:\/\//.test(t) ? t.replace(/^\w+:\/\//, "").replace(/[/:?#].*$/, "") : t;
+      out.push(h ? { label: h.label, target: h.hostname.trim() } : { label: bare, target: bare });
+    }
+  }
+  return out;
+}
+
+function pingHosts(hosts) {
+  showView("ping");
+  pingAdd(hosts.map(h => ({ label: h.label, target: (h.hostname || "").trim() })));
+}
+
+function pingAdd(list) {
+  const fromVal = $("#pg-from").value;
+  const from = fromVal ? parseInt(fromVal) : null;
+  const fromHost = STATE.hosts.find(h => h.id === from);
+  let skipped = 0;
+  for (const { label, target } of list) {
+    const old = PINGS.find(p => p.target === target && p.from === from);
+    if (old) { if (!old.id) pingStart(old); continue; }
+    if (PINGS.length >= PING_MAX) { skipped++; continue; }
+    const p = { id: null, label, target, from, fromLabel: fromHost ? fromHost.label : "", row: null };
+    pingRow(p);
+    PINGS.push(p);
+    pingStart(p);
+  }
+  pingStatus(skipped ? `${PING_MAX} targets is the limit — ${skipped} not added.` : "");
+}
+
+function pingRow(p) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td><span class="tdot on"></span></td>` +
+    `<td class="pg-name mono">${esc(p.label)} <span class="muted pg-addr"></span><span class="pg-msg"></span></td>` +
+    `<td class="pg-now"></td><td class="pg-avg"></td><td class="pg-mm"></td><td class="pg-loss"></td>` +
+    `<td class="pg-graph"></td><td class="act"><button class="btn-ghost small pg-tgl"></button>` +
+    `<button class="btn-ghost small pg-x" title="Remove">✕</button></td>`;
+  tr.querySelector(".pg-tgl").onclick = () => p.id ? pingStop(p) : pingStart(p);
+  tr.querySelector(".pg-x").onclick = () => pingRemove(p);
+  $("#pg-results tbody").appendChild(tr);
+  p.row = tr;
+}
+
+function pingPaint(p) {
+  const q = s => p.row.querySelector(s), last = p.hist[p.hist.length - 1];
+  // grey until the first answer: green would claim a reply nobody has seen
+  p.row.classList.toggle("off", !p.id || (last === undefined && !p.err));
+  p.row.classList.toggle("bad", !!p.id && (p.err || last === null));
+  const addr = p.addr || p.target;
+  q(".pg-addr").textContent = (addr !== p.label ? addr : "") + (p.from !== null ? ` from ${p.fromLabel}` : "");
+  q(".pg-msg").textContent = p.msg;
+  q(".pg-now").textContent = p.err ? "error" : last === undefined ? (p.id ? "…" : "–") : last === null ? "no reply" : fmtMs(last);
+  q(".pg-avg").textContent = p.got ? fmtMs(p.sum / p.got) : "–";
+  q(".pg-mm").textContent = p.got ? `${fmtMs(p.min)} / ${fmtMs(p.max)}` : "–";
+  const lost = p.sent - p.got, pct = p.sent ? 100 * lost / p.sent : 0;
+  q(".pg-loss").textContent = p.sent ? `${lost}/${p.sent} (${pct > 0 && pct < 1 ? "<1" : Math.round(pct)}%)` : "–";
+  q(".pg-loss").classList.toggle("some", lost > 0);
+  q(".pg-tgl").textContent = p.id ? "Stop" : "Start";
+  // green bar = reply, scaled to the slowest one shown; full red bar = no reply
+  const top = Math.max(1, ...p.hist.filter(v => v !== null));
+  q(".pg-graph").innerHTML = `<svg viewBox="0 0 ${PING_KEEP * 3} 26">` + p.hist.map((v, i) => {
+    const h = v === null ? 26 : Math.max(2, 24 * v / top);
+    return `<rect class="${v === null ? "x" : "r"}" x="${i * 3}" y="${26 - h}" width="2" height="${h}"/>`;
+  }).join("") + "</svg>";
+}
+
+async function pingStart(p) {
+  const id = ++seq;
+  // a fresh start gets fresh numbers
+  Object.assign(p, { id, hist: [], sent: 0, got: 0, sum: 0, min: Infinity, max: 0, msg: "", err: false, addr: null });
+  pingPaint(p);
+  pingCount();
+  const un = await listen(`ping-${id}`, ev => { if (p.id === id) pingEvent(p, ev.payload); });
+  if (p.id !== id) return un();            // stopped or removed meanwhile
+  p.unlisten = un;
+  try {
+    await invoke("ping_start", { id, hostId: p.from, target: p.target,
+      intervalMs: parseInt($("#pg-every").value), count: parseInt($("#pg-count").value) });
+    if (p.id !== id) invoke("ping_stop", { id });
+  } catch (e) { if (p.id === id) pingEvent(p, { kind: "end", msg: String(e) }); }
+}
+
+function pingEvent(p, e) {
+  if (e.addr) p.addr = e.addr;
+  if (e.kind === "end") { pingEnd(p); if (e.msg) { p.msg = e.msg; p.err = true; } return pingPaint(p); }
+  p.err = e.kind === "error";              // nothing was sent, so it is not packet loss
+  p.msg = e.msg || "";
+  if (!p.err) {
+    p.sent++;
+    const ms = e.kind === "reply" ? e.ms : null;
+    if (ms !== null) { p.got++; p.sum += ms; p.min = Math.min(p.min, ms); p.max = Math.max(p.max, ms); }
+    p.hist.push(ms);
+    if (p.hist.length > PING_KEEP) p.hist.shift();
+    // blocked ICMP looks exactly like a dead host; say so once it is a pattern
+    if (p.sent >= 4 && !p.got && p.msg === "timed out")
+      p.msg = "timed out — it may be down, or a firewall is blocking ping. Scan ports to tell which.";
+  }
+  pingPaint(p);
+}
+
+function pingEnd(p) {
+  p.id = null;
+  if (p.unlisten) { p.unlisten(); p.unlisten = null; }
+  pingCount();
+}
+function pingStop(p) {
+  if (!p.id) return;
+  invoke("ping_stop", { id: p.id });
+  pingEnd(p);
+  pingPaint(p);
+}
+function pingRemove(p) {
+  pingStop(p);
+  p.row.remove();
+  PINGS.splice(PINGS.indexOf(p), 1);
+  pingCount();
+}
+function pingStatus(t) { $("#pg-status").dataset.note = t; pingCount(); }
+function pingCount() {
+  const el = $("#pg-status"), on = PINGS.filter(p => p.id).length;
+  el.textContent = el.dataset.note || (PINGS.length ? `${on} running · ${PINGS.length - on} stopped` : "");
+  $("#pg-empty").classList.toggle("hidden", PINGS.length > 0);
+}
+
+$("#pg-start").onclick = () => {
+  const list = pingParse($("#pg-target").value);
+  if (!list.length) { $("#pg-target").focus(); return pingStatus("Enter an IP or DNS name, or pick a saved host."); }
+  pingAdd(list);
+  $("#pg-target").value = "";
+  $("#pg-target").focus();
+};
+$("#pg-target").addEventListener("keydown", e => { if (e.key === "Enter") $("#pg-start").click(); });
+$("#pg-pick").onclick = async () => { const s = await pickHost("Ping a saved host", null); if (s) pingHosts([s.host]); };
+$("#pg-stop-all").onclick = () => { PINGS.forEach(pingStop); pingStatus(""); };
+$("#pg-clear").onclick = () => { [...PINGS].forEach(pingRemove); pingStatus(""); };
 
 /* ---------- preferences: cursor, safety ---------- */
 
