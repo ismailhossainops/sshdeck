@@ -180,9 +180,55 @@ grep -E '^(MemTotal|MemAvailable)' /proc/meminfo; echo @@; \
 cat /proc/net/dev; echo @@; \
 cut -d' ' -f1 /proc/uptime; echo @@; \
 cut -d' ' -f1-3 /proc/loadavg; echo @@; \
-who; echo @@; \
+if [ -e /run/utmp ] || [ -e /var/run/utmp ]; then who; else echo @w; fi; echo @@; \
 cat /proc/diskstats; echo @@; \
 for d in /sys/class/net/*/device; do [ -e \"$d\" ] && { d=${d%/device}; echo \"${d##*/}\"; }; done 2>/dev/null";
+
+/// systemd without utmp support (Ubuntu 26.04) has no login file, so `who` prints
+/// nothing. `w` still knows every session. The widths stop it cutting names and IPs.
+const W_CMD: &str = "PROCPS_USERLEN=32 PROCPS_FROMLEN=45 w -h 2>/dev/null";
+/// `w` scans every process, so it runs far less often than the poll itself.
+const W_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `w -h` rows as `who`-style lines ("user pts/0 10:01 (1.2.3.4)"). Sessions without
+/// a terminal (SFTP, background commands) have an empty TTY column and are dropped.
+fn w_to_who(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() < 4 || !(f[1].starts_with("pts/") || f[1].starts_with("tty")) {
+            continue;
+        }
+        out += &format!("{} {} {}", f[0], f[1], f[3]);
+        if f[2] != "-" {
+            out += &format!(" ({})", f[2]);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// One monitoring poll. `users` remembers the last `w` answer between polls; it is
+/// only used when the server says it has no login file.
+async fn poll_stats(
+    handle: &Handle<Client>,
+    users: &mut Option<(std::time::Instant, String)>,
+) -> Option<String> {
+    let text = run_command(handle, STATS_CMD).await?;
+    if !text.contains("\n@w\n") {
+        return Some(text);
+    }
+    if !matches!(users, Some((at, _)) if at.elapsed() < W_EVERY) {
+        // a missed answer keeps the previous list and waits for the next turn
+        let list = match run_command(handle, W_CMD).await {
+            Some(t) => w_to_who(&t),
+            None => users.take().map(|u| u.1).unwrap_or_default(),
+        };
+        *users = Some((std::time::Instant::now(), list));
+    }
+    let list = users.as_ref().map(|u| u.1.as_str()).unwrap_or("");
+    Some(text.replacen("\n@w\n", &format!("\n{list}"), 1))
+}
 
 /// Spawn an interactive SSH terminal session; terminal I/O flows over
 /// the same `pty-out-{id}` / `pty-exit-{id}` events the local PTY uses,
@@ -234,8 +280,9 @@ pub fn spawn_session(app: AppHandle, sessions: &SshSessions, id: u32, spec: Conn
             // one slow poll is not a reason to give up on the whole session
             const MAX_MISSES: u32 = 5;
             let mut misses: u32 = 0;
+            let mut users = None;
             loop {
-                match run_command(&stats_handle, STATS_CMD).await {
+                match poll_stats(&stats_handle, &mut users).await {
                     Some(text) => {
                         if misses > 0 {
                             crate::log::info(
@@ -334,4 +381,60 @@ pub(crate) async fn run_command_for(
     .await
     .ok()
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w_rows() {
+        let w = "\
+test                                      127.0.0.1                                     10:01           0.00s   ?    sshd-session: test [priv]
+a-very-long-username             pts/10   127.0.0.1                                     10:01    4.00s  0.00s   ?    sleep 18
+ops                              pts/8    ::1                                           Thu10    4.00s  0.00s   ?    sleep 18
+root                             tty1     -                                             26Dec26  4.00s  0.00s   ?    -bash
+";
+        assert_eq!(w_to_who(w), "a-very-long-username pts/10 10:01 (127.0.0.1)\nops pts/8 Thu10 (::1)\nroot tty1 26Dec26\n");
+        assert_eq!(w_to_who(""), "");
+    }
+
+    /// Needs an sshd without a login file on 52299 (Ubuntu 26.04 with systemd), test/testpw:
+    /// `cargo test --release ssh::tests::users -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn users_on_a_real_server() {
+        let spec = ConnectSpec { hostname: "127.0.0.1".into(), port: 52299, username: "test".into(),
+            password: Some("testpw".into()), key_pem: None, key_pass: None };
+        let h = connect(&spec).await.unwrap();
+        let section = |t: &str| t.split("@@").nth(6).unwrap().trim().to_string();
+        let mut users = None;
+        let t = poll_stats(&h, &mut users).await.unwrap();
+        assert_eq!(t.split("@@").count(), 9, "{t}");
+        let before = section(&t);
+        println!("before:\n{before}\n");
+        assert!(!before.contains("test pts"), "no terminal yet: {before}");
+
+        let ch = h.channel_open_session().await.unwrap();
+        ch.request_pty(false, "xterm", 80, 24, 0, 0, &[]).await.unwrap();
+        ch.request_shell(false).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(section(&poll_stats(&h, &mut users).await.unwrap()), before, "reused within 10 s");
+        tokio::time::sleep(W_EVERY).await;
+        let after = section(&poll_stats(&h, &mut users).await.unwrap());
+        println!("after:\n{after}");
+        assert_eq!(after.matches("test pts/").count(), 1, "{after}");
+    }
+
+    /// Same, on a server that has the login file: `who` is used and `w` never runs.
+    #[tokio::test]
+    #[ignore]
+    async fn users_with_a_login_file() {
+        let spec = ConnectSpec { hostname: "127.0.0.1".into(), port: 52298, username: "test".into(),
+            password: Some("testpw".into()), key_pem: None, key_pass: None };
+        let h = connect(&spec).await.unwrap();
+        let mut users = None;
+        let t = poll_stats(&h, &mut users).await.unwrap();
+        assert!(users.is_none() && !t.contains("@w") && t.split("@@").count() == 9, "{t}");
+    }
 }

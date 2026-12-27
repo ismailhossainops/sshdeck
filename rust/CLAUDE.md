@@ -374,6 +374,13 @@ dialog as the backup export.
 - **The status bar wraps (flex-wrap) and every value that changes per poll has a
   `min-width`.** Without those, the bar can flip between one and two rows as a
   rate string grows, and each flip resizes the terminal (a SIGWINCH redraw).
+- **`who` is empty on Ubuntu 26.04** (any arch): systemd is built `-UTMP`, so
+  `/run/utmp` does not exist. `STATS_CMD` tests for the FILE, never the distro version,
+  and answers `@w`; `poll_stats` then fills the section from `w`, at most every 10 s
+  because `w` scans all of `/proc`. Not `loginctl`: its TTY column is empty for SSH
+  logins there, so SFTP/background sessions could not be told from terminals. `w` shows
+  one row per SSH connection, even with two terminals on it. The web app (`app/ws.py`)
+  still uses plain `who`.
 - **`zd*` (ZFS zvols) double-count disk I/O**, as do `nbd`/`drbd`: their traffic
   is counted again on the physical disks underneath. host05 runs ZFS, so this
   roughly doubled the DISK I/O readout.
@@ -436,7 +443,8 @@ Headless test recipe: build a shim page (`_shim_test.html`, stubbed
 verified splits/MultiExec/prefs with zero JS errors. Delete the shim afterwards.
 · **v1.0.0 shipped**: NSIS installer `SSHDeck_1.0.0_x64-setup.exe` (2.2 MB
 installer, 5.7 MB exe, no admin needed, per-user install).
-· **v1.8.1** (2026-12-23): Ping's "Saved hosts…" picker is multi-select (`pickHost`'s third
+· **v1.8.2** (2026-12-27): USERS works on servers without `/run/utmp` (Ubuntu 26.04).
+· v1.8.1 (2026-12-23): Ping's "Saved hosts…" picker is multi-select (`pickHost`'s third
 argument `multiVerb`; resolves to an array of hosts). Same keys as the sidebar, except a plain
 click while something is selected toggles instead of clearing. The split picker stays single.
 · v1.8.0 (2026-12-23): **Ping** tab: IP / DNS name / saved host (by name or picker),
